@@ -1,100 +1,92 @@
+import os
 import re
+import json
 import PyPDF2
 import spacy
-import json
-import os
-# Load spaCy model globally
-nlp = spacy.load("en_core_web_sm")
+import pandas as pd
 
-
-# -------- Extract Text from PDF --------
-def extract_text_from_pdf(file_path):
-    text = ""
-    with open(file_path, "rb") as f:
-        reader = PyPDF2.PdfReader(f)
-        for page in reader.pages:
-            if page.extract_text():
-                text += page.extract_text() + "\n"
-    return text
-
-# -------- Extract Skills --------
-SKILLS = [
+# -------- Load Skills from JSON (with fallback) --------
+SKILLS_FALLBACK = [
     "Python", "Java", "C++", "SQL", "Excel",
     "Machine Learning", "Data Analysis",
     "Communication", "Leadership", "Project Management"
 ]
+
+SKILLS_PATH = os.path.join(os.path.dirname(__file__), "skills.json")
+try:
+    with open(SKILLS_PATH, "r") as f:
+        SKILLS = json.load(f)
+        if not isinstance(SKILLS, list):
+            raise ValueError("skills.json must contain a JSON array of strings.")
+except Exception:
+    SKILLS = SKILLS_FALLBACK
+
+# -------- Load spaCy model --------
+nlp = spacy.load("en_core_web_sm")
+
+# -------- Extract Text from PDF --------
+def extract_text_from_pdf(file_path):
+    try:
+        text = ""
+        with open(file_path, "rb") as f:
+            reader = PyPDF2.PdfReader(f)
+            for page in reader.pages:
+                page_text = page.extract_text()
+                if page_text:
+                    text += page_text + "\n"
+        return text
+    except Exception:
+        return ""
+
+# -------- Extraction Functions --------
+def extract_email(text):
+    match = re.search(r'[\w\.-]+@[\w\.-]+', text)
+    return match.group(0) if match else None
+
+def extract_phone(text):
+    match = re.search(r'\+?\d[\d\s-]{8,}\d', text)
+    return match.group(0) if match else None
 
 def extract_skills(text):
     found = []
     for skill in SKILLS:
         if skill.lower() in text.lower():
             found.append(skill)
-    return list(set(found))  # remove duplicates
+    return list(set(found)) if found else []
 
-# -------- Extract Education --------
-EDUCATION_KEYWORDS = [
-    "Bachelor", "Master", "B.Sc", "M.Sc", "PhD", "Diploma", "High School",
-    "Associate", "Degree", "University", "College", "School"
-]
-
-def extract_education(text):
-    education_lines = []
-    lines = text.split('\n')
-    for line in lines:
-        for keyword in EDUCATION_KEYWORDS:
-            if keyword.lower() in line.lower():
-                education_lines.append(line.strip())
-                break
-    return list(set(education_lines))
-
-# -------- Extract Experience --------
-def extract_experience(text):
-    experience_patterns = [
-        r'(\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s*\d{4})\s*[-–]\s*(Present|\d{4})',
-        r'(\d{4})\s*[-–]\s*(Present|\d{4})'
-    ]
-    experiences = []
-    for pattern in experience_patterns:
-        matches = re.findall(pattern, text)
-        for match in matches:
-            experiences.append(' - '.join(match))
-    return list(set(experiences))
-
-# -------- Parse Resume --------
 def extract_name(text):
     doc = nlp(text)
     for ent in doc.ents:
         if ent.label_ == "PERSON":
             return ent.text
-    return None
+    return "Not found"
 
+EDUCATION_KEYWORDS = ["Bachelor", "Master", "B.Sc", "M.Sc", "PhD", "High School", "University", "College"]
+
+def extract_education(text):
+    found = []
+    for keyword in EDUCATION_KEYWORDS:
+        if keyword.lower() in text.lower():
+            found.append(keyword)
+    return list(set(found)) if found else []
+
+def extract_experience(text):
+    pattern = r"(?:\d{4}\s*[-–]\s*(?:\d{4}|Present))"
+    matches = re.findall(pattern, text)
+    return matches if matches else []
+
+# -------- Parse Resume --------
 def parse_resume(text):
     data = {}
-
-    # Emails
-    email_pattern = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
-    emails = re.findall(email_pattern, text)
-    data["emails"] = list(set([e.lower() for e in emails]))
-
-    # Phone numbers
-    phone_pattern = r"\+?\d[\d\s\-\(\)]{7,}\d"
-    phones = re.findall(phone_pattern, text)
-    data["phones"] = list(set([p.strip() for p in phones]))
-
-    # Skills
+    data["email"] = extract_email(text) or "Not found"
+    data["phone"] = extract_phone(text) or "Not found"
     data["skills"] = extract_skills(text)
-
-    # Name
     data["name"] = extract_name(text)
-
-    # Education
     data["education"] = extract_education(text)
-
-    # Experience
     data["experience"] = extract_experience(text)
-
     return data
 
+# -------- Batch Parsing --------
 def parse_resumes_in_folder(folder_path):
     results = {}
     for filename in os.listdir(folder_path):
@@ -104,12 +96,12 @@ def parse_resumes_in_folder(folder_path):
             results[filename] = parse_resume(text)
     return results
 
-# -------- Main Function --------
+# -------- Main CLI --------
 if __name__ == "__main__":
     choice = input("Parse (1) single resume or (2) all resumes in folder? ")
 
     if choice == "1":
-        file_path = "/Users/boluakande/resume_parser/mock_resume.pdf"  # change to your file
+        file_path = input("Enter the resume PDF filename (full path or relative): ").strip()
         text = extract_text_from_pdf(file_path)
         result = parse_resume(text)
         print(result)
@@ -118,7 +110,7 @@ if __name__ == "__main__":
         print("Results saved to parsed_resume.json")
 
     elif choice == "2":
-        folder_path = "/Users/boluakande/resume_parser/resumes"  # folder containing resumes
+        folder_path = input("Enter folder path containing PDF resumes: ").strip()
         results = parse_resumes_in_folder(folder_path)
         print(results)
         with open("parsed_resumes.json", "w") as f:
